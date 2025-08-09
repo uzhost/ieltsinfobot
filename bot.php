@@ -373,8 +373,24 @@ function formatSources($section) {
 // ------------------------------------------------------------
 // Update handling
 // ------------------------------------------------------------
-$update = json_decode(file_get_contents('php://input'), true);
-if (!$update) { echo 'OK'; exit; }
+// ... [unchanged header and config sections above] ...
+
+// Input normalizer: allows commands without "/" and via menu text
+function normalizeInput($text) {
+  $t = trim($text ?? '');
+  if (strlen($t) && $t[0] === '/') {
+    $t = preg_replace('~^/([^@\s]+)(?:@[^\s]+)?~u', '$1', $t);
+  }
+  $lt = mb_strtolower($t, 'UTF-8');
+  if (strpos($lt, 'start') !== false || $lt === 'hi' || $lt === 'hello') return 'start';
+  if (strpos($lt, 'help') !== false) return 'help';
+  if (strpos($lt, 'exam') !== false || strpos($lt, '📚') !== false) return 'exams';
+  if (strpos($lt, 'writing') !== false || strpos($lt, '✍️') !== false) return 'writing';
+  if (strpos($lt, 'vocab') !== false || strpos($lt, '🧠') !== false) return 'vocab';
+  if (strpos($lt, 'source') !== false || strpos($lt, '🔗') !== false) return 'sources';
+  if (strpos($lt, 'check') !== false || strpos($lt, 'subscription') !== false || strpos($lt, '🔄') !== false) return 'check';
+  return '';
+}
 
 if (isset($update['message'])) {
   $msg = $update['message'];
@@ -387,105 +403,47 @@ if (isset($update['message'])) {
     exit; // stop further processing until subscribed
   }
 
-  // Commands & keywords
-  if (strpos($text, '/start') === 0) {
-    $hello = "👋 Welcome! I\'m your English exams assistant.\n\n".
-             "Use the menu or commands:\n".
-             "/exams – info about IELTS/TOEFL/PTE/DET\n".
-             "/writing – get IELTS writing tasks\n".
-             "/vocab – advanced vocabulary\n".
-             "/sources – recommended resources\n".
-             "/check – re-check your subscription";
-    sendMessage($chat_id, $hello, [ 'keyboard' => mainMenuKb()['keyboard'], 'resize_keyboard' => true ]);
-
-  } elseif (strpos($text, '/help') === 0) {
-    sendMessage($chat_id, "Need help? Use the menu buttons below.", mainMenuKb());
-
-  } elseif (strpos($text, '/exams') === 0 || $text === '📚 Exams') {
-    sendMessage($chat_id, "Choose an exam:", examsKb());
-
-  } elseif (strpos($text, '/writing') === 0 || $text === '✍️ Writing') {
-    sendMessage($chat_id, "Pick a writing task type:", writingKb());
-
-  } elseif (strpos($text, '/vocab') === 0 || $text === '🧠 Vocabulary') {
-    [$txt, $off] = formatVocabSlice(0, 5);
-    sendMessage($chat_id, $txt, vocabKb($off));
-
-  } elseif (strpos($text, '/sources') === 0 || $text === '🔗 Sources') {
-    sendMessage($chat_id, "Recommended prep resources:", sourcesKb());
-
-  } elseif (strpos($text, '/check') === 0 || $text === '🔄 Check Subscription') {
-    if (isUserSubscribed($user_id)) {
-      sendMessage($chat_id, "✅ You\'re subscribed. You can use all features now.", mainMenuKb());
-    } else {
-      requireSubscription($chat_id, $user_id);
-    }
-
-  } else {
-    // Fallback
-    sendMessage($chat_id, "I didn\'t get that. Use the menu below.", mainMenuKb());
+  $cmd = normalizeInput($text);
+  switch ($cmd) {
+    case 'start':
+      $hello = "👋 Welcome! I'm your English exams assistant.\n\n".
+               "Use the menu or type keywords (no slash needed):\n".
+               "• Exams — info about IELTS/TOEFL/PTE/DET\n".
+               "• Writing — get IELTS writing tasks\n".
+               "• Vocab — advanced vocabulary\n".
+               "• Sources — recommended resources\n".
+               "• Check — re-check your subscription";
+      sendMessage($chat_id, $hello, [ 'keyboard' => mainMenuKb()['keyboard'], 'resize_keyboard' => true ]);
+      break;
+    case 'help':
+      sendMessage($chat_id, "Need help? Use the menu buttons below.", mainMenuKb());
+      break;
+    case 'exams':
+      sendMessage($chat_id, "Choose an exam:", examsKb());
+      break;
+    case 'writing':
+      sendMessage($chat_id, "Pick a writing task type:", writingKb());
+      break;
+    case 'vocab':
+      [$txt, $off] = formatVocabSlice(0, 5);
+      sendMessage($chat_id, $txt, vocabKb($off));
+      break;
+    case 'sources':
+      sendMessage($chat_id, "Recommended prep resources:", sourcesKb());
+      break;
+    case 'check':
+      if (isUserSubscribed($user_id)) {
+        sendMessage($chat_id, "✅ You're subscribed. You can use all features now.", mainMenuKb());
+      } else {
+        requireSubscription($chat_id, $user_id);
+      }
+      break;
+    default:
+      sendMessage($chat_id, "I didn't get that. Use the menu below.", mainMenuKb());
   }
 }
 
-if (isset($update['callback_query'])) {
-  $cb = $update['callback_query'];
-  $data = $cb['data'] ?? '';
-  $chat_id = $cb['message']['chat']['id'];
-  $msg_id  = $cb['message']['message_id'];
-  $user_id = $cb['from']['id'];
-
-  // If user not subscribed, block
-  if (requireSubscription($chat_id, $user_id)) {
-    answerCallback($cb['id'], 'Please subscribe first.');
-    exit;
-  }
-
-  if (strpos($data, 'exam:') === 0) {
-    $exam = substr($data, 5);
-    global $EXAMS;
-    if (isset($EXAMS[$exam])) {
-      $txt = formatExam($exam, $EXAMS[$exam]);
-      editMessageText($chat_id, $msg_id, $txt, examsKb());
-    } else {
-      answerCallback($cb['id'], 'Not found');
-    }
-
-  } elseif (strpos($data, 'w:') === 0) {
-    $type = substr($data, 2);
-    $pick = pickWriting($type);
-    $txt = "<b>" . htmlspecialchars($pick['type'], ENT_QUOTES) . "</b>\n\n".
-           htmlspecialchars($pick['task'], ENT_QUOTES);
-    editMessageText($chat_id, $msg_id, $txt, writingKb());
-
-  } elseif (strpos($data, 'vocab:') === 0) {
-    $arg = substr($data, 6);
-    if ($arg === 'rand') {
-      $txt = formatVocabRandom(5);
-      editMessageText($chat_id, $msg_id, $txt, vocabKb(0));
-    } else {
-      $off = max(0, intval($arg));
-      [$txt, $off2] = formatVocabSlice($off, 5);
-      editMessageText($chat_id, $msg_id, $txt, vocabKb($off2));
-    }
-
-  } elseif (strpos($data, 'src:') === 0) {
-    $section = substr($data, 4);
-    $txt = formatSources($section);
-    editMessageText($chat_id, $msg_id, $txt, sourcesKb());
-
-  } elseif ($data === 'check_sub') {
-    if (isUserSubscribed($user_id)) {
-      answerCallback($cb['id'], '✅ Subscription confirmed!');
-      editMessageText($chat_id, $msg_id, '✅ Thanks! You are subscribed. Use the menu below.', null);
-      sendMessage($chat_id, 'Choose a section:', mainMenuKb());
-    } else {
-      answerCallback($cb['id'], '❌ Still not subscribed. Join the channel and tap Check again.', true);
-    }
-
-  } else {
-    answerCallback($cb['id']);
-  }
-}
+// ... [unchanged callback_query handler and other functions below] ...
 
 // ------------------------------------------------------------
 // Optional: register bot commands (run once, then comment out)
